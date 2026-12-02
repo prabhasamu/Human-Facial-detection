@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Naive Face Detection (Multiple + Centered + Filtered)</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 0;
+      text-align: center; /* Center text and inline elements */
+    }
+    h1 {
+      margin-top: 20px;
+    }
+    #mainContainer {
+      display: inline-block; /* So it can be centered by text-align on body */
+      text-align: left;      /* The content inside can be left-aligned if you prefer */
+      margin: 20px auto;
+    }
+    #uploadSection {
+      margin-bottom: 20px;
+      text-align: center;
+    }
+    #imagesContainer {
+      display: flex;
+      justify-content: center; /* Center the images horizontally */
+      gap: 20px;
+      margin-top: 20px;
+    }
+    #imagesContainer > div {
+      text-align: center;
+    }
+    img, canvas {
+      max-width: 400px;
+      border: 1px solid #ccc;
+    }
+  </style>
+</head>
+<body>
+  <h1>Naive Face Detection (Multiple, Centered, Filtered)</h1>
+
+  <div id="mainContainer">
+    <div id="uploadSection">
+      <label for="imageInput"><strong>Upload image:</strong></label>
+      <input type="file" id="imageInput" accept="image/*" />
+      <button id="detectBtn">IDENTIFY FACE</button>
+    </div>
+
+    <div id="imagesContainer">
+      <div>
+        <h2>Original Image</h2>
+        <img id="originalImage" alt="Original" />
+      </div>
+      <div>
+        <h2>Processed Image</h2>
+        <canvas id="processedCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden canvas for internal pixel processing -->
+  <canvas id="hiddenCanvas" style="display:none;"></canvas>
+
+  <script>
+    const imageInput = document.getElementById('imageInput');
+    const originalImage = document.getElementById('originalImage');
+    const processedCanvas = document.getElementById('processedCanvas');
+    const hiddenCanvas = document.getElementById('hiddenCanvas');
+    const detectBtn = document.getElementById('detectBtn');
+
+    let uploadedImageDataURL = null;
+
+    // 1) Show preview of the uploaded image
+    imageInput.addEventListener('change', (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        uploadedImageDataURL = e.target.result;
+        originalImage.src = uploadedImageDataURL;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // 2) On "IDENTIFY FACE" button click, run naive face detection
+    detectBtn.addEventListener('click', () => {
+      if (!uploadedImageDataURL) {
+        alert('Please upload an image first!');
+        return;
+      }
+      // Wait until the original image is fully loaded
+      if (!originalImage.complete) {
+        originalImage.onload = () => {
+          runNaiveFaceDetection();
+        };
+      } else {
+        runNaiveFaceDetection();
+      }
+    });
+
+    function runNaiveFaceDetection() {
+      const width = originalImage.naturalWidth;
+      const height = originalImage.naturalHeight;
+
+      // Resize our hiddenCanvas to the image size
+      hiddenCanvas.width = width;
+      hiddenCanvas.height = height;
+      const hiddenCtx = hiddenCanvas.getContext('2d');
+
+      // Draw the image onto the hidden canvas
+      hiddenCtx.drawImage(originalImage, 0, 0, width, height);
+
+      // Get pixel data
+      const imageData = hiddenCtx.getImageData(0, 0, width, height);
+      const data = imageData.data; // [r, g, b, a, r, g, b, a, ...]
+
+      // Create a binary mask of "skin vs not skin"
+      // We'll store 1 if the pixel is in the "skin" range, 0 otherwise
+      const skinMask = new Uint8Array(width * height);
+
+      // 3) Convert each pixel to HSV, apply naive "skin" threshold
+      //    Tweak these thresholds as needed for your images
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i] / 255;
+        const g = data[i + 1] / 255;
+        const b = data[i + 2] / 255;
+
+        // Convert to HSV
+        const { h, s, v } = rgbToHsv(r, g, b);
+
+        // We'll define a "skin" range in HSV:
+        // - Hue roughly in [0..60] degrees
+        // - Saturation in [0.05..0.7]
+        // - Value (brightness) in [0.2..1.0]
+        const hueDeg = h * 360;
+        if (
+          hueDeg >= 0 && hueDeg <= 60 &&
+          s >= 0.05 && s <= 0.7 &&
+          v >= 0.2 && v <= 1.0
+        ) {
+          skinMask[i / 4] = 1;
+        } else {
+          skinMask[i / 4] = 0;
+        }
+      }
+
+      // Optional: morphological closing to reduce holes (dilation then erosion)
+      const closedMask = morphologicalClose(skinMask, width, height);
+
+      // 4) Find all connected components in the mask
+      const visited = new Uint8Array(width * height);
+      const components = [];
+
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const idx = y * width + x;
+          if (!visited[idx] && closedMask[idx] === 1) {
+            // Flood fill from (x, y)
+            const componentPixels = floodFill(x, y, closedMask, visited, width, height);
+            components.push(componentPixels);
+          }
+        }
+      }
+
+      // 5) Draw the original image
+      drawProcessedResult();
+
+      let faceCount = 0;
+
+      // 6) For each connected component, check if it might be a face
+      components.forEach(componentPixels => {
+        // If the component is too small, skip it (noise)
+        if (componentPixels.length < 200) return;
+
+        // Compute bounding box
+        let minX = Infinity, maxX = -Infinity;
+        let minY = Infinity, maxY = -Infinity;
+        componentPixels.forEach(p => {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        });
+        const boxW = maxX - minX + 1;
+        const boxH = maxY - minY + 1;
+        const boxArea = boxW * boxH;
+        const ratio = boxW / boxH;
+
+        // Filter out weird shapes or huge/small bounding boxes
+        // Tweak these thresholds to your liking
+        if (ratio < 0.5 || ratio > 2.0) return;           // skip if too wide or tall
+        if (boxArea < 1500) return;                       // skip if bounding box too small
+        if (boxArea > (width * height * 0.6)) return;     // skip if bounding box is >60% of the entire image
+
+        // If we got here, let's consider this region as a "face"
+        faceCount++;
+
+        // Compute centroid (for circle center)
+        let sumX = 0, sumY = 0;
+        componentPixels.forEach(p => {
+          sumX += p.x;
+          sumY += p.y;
+        });
+        const centerX = sumX / componentPixels.length;
+        const centerY = sumY / componentPixels.length;
+
+        // Approximate radius by average distance to centroid
+        let sumDist = 0;
+        componentPixels.forEach(p => {
+          const dx = p.x - centerX;
+          const dy = p.y - centerY;
+          sumDist += Math.sqrt(dx * dx + dy * dy);
+        });
+        const avgDist = sumDist / componentPixels.length;
+        const radius = avgDist * 1.2; // enlarge a bit
+
+        // Draw circle
+        drawCircle(centerX, centerY, radius);
+      });
+
+      if (faceCount === 0) {
+        alert('No faces found or they were filtered out by the bounding-box checks!');
+      }
+    }
+
+    // Draw the original image onto the processedCanvas
+    function drawProcessedResult() {
+      const width = originalImage.naturalWidth;
+      const height = originalImage.naturalHeight;
+
+      processedCanvas.width = width;
+      processedCanvas.height = height;
+      const ctx = processedCanvas.getContext('2d');
+      ctx.drawImage(originalImage, 0, 0, width, height);
+    }
+
+    // Draw a red circle on the processedCanvas
+    function drawCircle(cx, cy, r) {
+      const ctx = processedCanvas.getContext('2d');
+      ctx.beginPath();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'red';
+      ctx.arc(cx, cy, r, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+
+    // Flood fill to get all connected "skin" pixels from start (x, y)
+    // 8-connectivity (N, S, E, W, NE, NW, SE, SW)
+    function floodFill(startX, startY, mask, visited, w, h) {
+      const stack = [{ x: startX, y: startY }];
+      const componentPixels = [];
+      const neighbors = [
+        [ 1, 0], [-1, 0], [0,  1], [0, -1],
+        [ 1, 1], [ 1,-1], [-1, 1], [-1,-1]
+      ];
+      const index = (x, y) => y * w + x;
+      visited[index(startX, startY)] = 1;
+
+      while (stack.length > 0) {
+        const { x, y } = stack.pop();
+        componentPixels.push({ x, y });
+
+        // Check neighbors
+        for (const [dx, dy] of neighbors) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+            const nIdx = index(nx, ny);
+            if (!visited[nIdx] && mask[nIdx] === 1) {
+              visited[nIdx] = 1;
+              stack.push({ x: nx, y: ny });
+            }
+          }
+        }
+      }
+      return componentPixels;
+    }
+
+    // Utility: Convert RGB in [0..1] to HSV in [0..1]
+    // h in [0..1] => 0..360 degrees
+    function rgbToHsv(r, g, b) {
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const delta = max - min;
+      let h = 0, s = 0, v = max;
+
+      if (delta !== 0) {
+        if (max === r) {
+          h = ((g - b) / delta) % 6;
+        } else if (max === g) {
+          h = (b - r) / delta + 2;
+        } else {
+          h = (r - g) / delta + 4;
+        }
+        h /= 6;
+        if (h < 0) h += 1;
+      }
+      if (max !== 0) {
+        s = delta / max;
+      } else {
+        s = 0;
+      }
+      return { h, s, v };
+    }
+
+    // Morphological Closing: Dilation then Erosion
+    // We'll do a simple 3x3 kernel for demonstration
+    function morphologicalClose(mask, w, h) {
+      // 1) Dilation
+      const dilated = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (isNeighborSet(mask, x, y, w, h, 1)) {
+            dilated[y * w + x] = 1;
+          } else {
+            dilated[y * w + x] = 0;
+          }
+        }
+      }
+      // 2) Erosion
+      const closed = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (isNeighborAllSet(dilated, x, y, w, h, 1)) {
+            closed[y * w + x] = 1;
+          } else {
+            closed[y * w + x] = 0;
+          }
+        }
+      }
+      return closed;
+    }
+
+    // For dilation: if any neighbor in 3x3 is set => pixel is set
+    function isNeighborSet(mask, cx, cy, w, h, radius) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+            if (mask[ny * w + nx] === 1) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+
+    // For erosion: if all neighbors in 3x3 are set => pixel is set
+    function isNeighborAllSet(mask, cx, cy, w, h, radius) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) {
+            // Out of bounds => treat as 0
+            return false;
+          }
+          if (mask[ny * w + nx] === 0) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+  </script>
+</body>
+</html>

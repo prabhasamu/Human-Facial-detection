@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Gamma (Power-Law) Transformation</title>
+  <style>
+    body { font-family: Arial, sans-serif; text-align: center; margin-top: 20px; }
+    canvas { border: 1px solid #82dff0; margin: 10px; }
+    .container { display: flex; justify-content: center; flex-wrap: wrap; }
+    .controls { margin: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Gamma (Power-Law) Transformation</h1>
+  <div class="controls">
+    <input type="file" id="upload" accept="image/*">
+    <br><br>
+    <label for="gamma">Gamma Value: </label>
+    <input type="range" id="gamma" min="0.1" max="3.0" step="0.1" value="1">
+    <span id="gammaVal">1</span>
+    <br><br>
+    <button id="apply">Apply Transformation</button>
+  </div>
+  <div class="container">
+    <div>
+      <h3>Original Image</h3>
+      <canvas id="originalCanvas" width="400" height="300"></canvas>
+    </div>
+    <div>
+      <h3>Transformed Image</h3>
+      <canvas id="outputCanvas" width="400" height="300"></canvas>
+    </div>
+  </div>
+  
+  <script>
+    const upload = document.getElementById('upload');
+    const gammaSlider = document.getElementById('gamma');
+    const gammaValDisplay = document.getElementById('gammaVal');
+    const applyButton = document.getElementById('apply');
+    const originalCanvas = document.getElementById('originalCanvas');
+    const outputCanvas = document.getElementById('outputCanvas');
+    const originalCtx = originalCanvas.getContext('2d');
+    const outputCtx = outputCanvas.getContext('2d');
+    
+    let originalImage = new Image();
+
+    // Update the displayed gamma value as the slider moves
+    gammaSlider.addEventListener('input', function() {
+      gammaValDisplay.textContent = this.value;
+    });
+
+    // Load the uploaded image into the canvas
+    upload.addEventListener('change', function(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(event) {
+        originalImage.src = event.target.result;
+      }
+      reader.readAsDataURL(file);
+    });
+
+    // Once the image is loaded, draw it on the original canvas
+    originalImage.onload = function() {
+      // Resize canvases to match image dimensions
+      originalCanvas.width = originalImage.width;
+      originalCanvas.height = originalImage.height;
+      outputCanvas.width = originalImage.width;
+      outputCanvas.height = originalImage.height;
+
+      originalCtx.drawImage(originalImage, 0, 0);
+    };
+
+    // Apply gamma transformation when the button is clicked
+    applyButton.addEventListener('click', function() {
+      const gamma = parseFloat(gammaSlider.value);
+      if (!originalImage.src) {
+        alert("Please upload an image first.");
+        return;
+      }
+      // Retrieve image data from the original canvas
+      const imageData = originalCtx.getImageData(0, 0, originalCanvas.width, originalCanvas.height);
+      const data = imageData.data;
+
+      // Apply the gamma transformation to each pixel
+      for (let i = 0; i < data.length; i += 4) {
+        // Transform the red, green, and blue channels
+        data[i]     = 255 * Math.pow(data[i] / 255, gamma);     // Red
+        data[i + 1] = 255 * Math.pow(data[i + 1] / 255, gamma); // Green
+        data[i + 2] = 255 * Math.pow(data[i + 2] / 255, gamma); // Blue
+        // Alpha (data[i+3]) remains unchanged
+      }
+
+      // Render the transformed image to the output canvas
+      outputCtx.putImageData(imageData, 0, 0);
+    });
+  </script>
+</body>
+</html>
